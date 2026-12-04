@@ -4,3 +4,4 @@ youtube-transcript-api
 yfinance
 pandas
 markdown
+requests

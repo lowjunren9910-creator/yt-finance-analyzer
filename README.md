@@ -22,10 +22,25 @@
    ```toml
    GEMINI_API_KEY = "你的key"
    APP_PASSWORD = "自己设一个密码"
+   GITHUB_TOKEN = "github_pat_..."          # 用来永久保存报告，见下面
+   REPORTS_REPO = "lowjunren9910-creator/yt-finance-reports"
    ```
 5. **Deploy**，等 2–3 分钟就有网址，手机浏览器打开即可用
 
 > 设了 `APP_PASSWORD` 之后，打开网址要先输入密码，别人就不能用你的免费额度。
+
+## 报告历史（左边栏）
+每次分析完会自动保存，左边栏「📚 历史报告」可以搜索、打开、删除。
+报告存在私有 repo `yt-finance-reports` 里（Streamlit Cloud 重启会清空本地文件，所以不存在本地）。
+
+申请 GITHUB_TOKEN：
+1. 打开 https://github.com/settings/personal-access-tokens/new
+2. Token name 随便填；Expiration 选 1 year
+3. Repository access → **Only select repositories** → 选 `yt-finance-reports`
+4. Permissions → Repository permissions → **Contents** 改成 **Read and write**
+5. Generate token，复制 `github_pat_...` 填进 Secrets
+
+没设置的话报告只存在临时空间，App 休眠/重启后会消失。
 
 ## 本机运行
 ```bash

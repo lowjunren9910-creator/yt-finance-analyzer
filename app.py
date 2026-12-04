@@ -14,6 +14,8 @@ import yfinance as yf
 from google import genai
 from google.genai import types
 
+from storage import GitHubStore, LocalStore
+
 st.set_page_config(page_title="YouTube 金融视频分析器", page_icon="📈", layout="wide")
 
 
@@ -207,75 +209,183 @@ h2{{margin-top:32px;border-bottom:1px solid #ddd;padding-bottom:4px}}</style></h
 
 
 # ----------------------------------------------------------------------------
-# 界面
+# 报告存储
+# ----------------------------------------------------------------------------
+DEFAULT_MODEL = "gemini-3.5-flash"
+
+
+@st.cache_resource
+def get_store():
+    token, repo = _secret("GITHUB_TOKEN"), _secret("REPORTS_REPO")
+    if token and repo:
+        return GitHubStore(token, repo)
+    return LocalStore()
+
+
+def load_index(store):
+    if "index" not in st.session_state:
+        try:
+            st.session_state["index"] = store.list()
+        except Exception as e:
+            st.session_state["index"] = []
+            st.sidebar.error(f"读取历史报告失败：{e}")
+    return st.session_state["index"]
+
+
+def report_title(report: str, vid: str):
+    for line in report.splitlines():
+        if line.startswith("# "):
+            t = line[2:].strip()
+            for p in ("视频研究报告：", "视频研究报告:", "Video Research Report:"):
+                t = t.replace(p, "")
+            return t.strip()[:80] or vid
+    return vid
+
+
+def open_report(store, rid):
+    try:
+        rec = store.get(rid)
+    except Exception as e:
+        st.error(f"打开报告失败：{e}")
+        return
+    if rec:
+        st.session_state["result"] = rec
+
+
+def delete_report(store, rid):
+    try:
+        store.delete(rid)
+        st.session_state["index"] = [r for r in st.session_state.get("index", []) if r["id"] != rid]
+        if st.session_state.get("result", {}).get("id") == rid:
+            st.session_state.pop("result")
+        st.toast("已删除")
+    except Exception as e:
+        st.error(f"删除失败：{e}")
+
+
+store = get_store()
+
+# ----------------------------------------------------------------------------
+# 侧边栏
 # ----------------------------------------------------------------------------
 with st.sidebar:
-    st.header("⚙️ 设置")
-    api_key = get_api_key() or st.text_input(
-        "Gemini API Key", type="password", help="免费申请：https://aistudio.google.com/apikey"
-    )
-    model = None
-    if api_key:
-        try:
-            models = list_models(api_key)
-            model = st.selectbox("模型", models, help="Flash 系列免费额度最宽松；Pro 更强但免费次数少")
-        except Exception as e:
-            st.error(f"API Key 无法使用：{e}")
-    mode = st.radio(
-        "分析方式", ["视频模式", "字幕模式"],
-        help="视频模式：Gemini 直接看视频（画面里的图表也能读）。\n"
-             "字幕模式：只读字幕，省额度、适合很长的视频；部署到云端时可能被 YouTube 拦截。",
-    )
-    lang = st.selectbox("报告语言", ["简体中文", "English", "Bahasa Melayu"])
-    depth = st.radio("详细程度", ["标准", "深度"], horizontal=True)
-    st.caption("⚠️ Gemini 免费版的输入数据可能被 Google 用于改进产品，不要放私人内容。")
+    if st.button("➕ 新分析", use_container_width=True):
+        st.session_state.pop("result", None)
+        st.rerun()
 
+    with st.expander("⚙️ 设置", expanded="result" not in st.session_state):
+        api_key = get_api_key() or st.text_input(
+            "Gemini API Key", type="password", help="免费申请：https://aistudio.google.com/apikey"
+        )
+        model = None
+        if api_key:
+            try:
+                models = list_models(api_key)
+                idx = models.index(DEFAULT_MODEL) if DEFAULT_MODEL in models else 0
+                model = st.selectbox("模型", models, index=idx,
+                                     help="推荐 gemini-3.5-flash；要更深入用 gemini-2.5-pro；额度不够用 flash-lite")
+            except Exception as e:
+                st.error(f"API Key 无法使用：{e}")
+        mode = st.radio(
+            "分析方式", ["视频模式", "字幕模式"],
+            help="视频模式：Gemini 直接看视频（画面里的图表也能读）。\n"
+                 "字幕模式：只读字幕，省额度、适合很长的视频；部署到云端时可能被 YouTube 拦截。",
+        )
+        lang = st.selectbox("报告语言", ["简体中文", "English", "Bahasa Melayu"])
+        depth = st.radio("详细程度", ["标准", "深度"], horizontal=True)
+        st.caption("⚠️ Gemini 免费版的输入数据可能被 Google 用于改进产品，不要放私人内容。")
+
+    st.subheader("📚 历史报告")
+    if not store.persistent:
+        st.caption("⚠️ 目前存在临时空间，App 重启后会消失。设置 GITHUB_TOKEN 和 REPORTS_REPO 可永久保存。")
+    index = load_index(store)
+    q = st.text_input("搜索", placeholder="标题关键字…", label_visibility="collapsed")
+    shown = [r for r in index if q.lower() in (r.get("title") or "").lower()] if q else index
+    if not shown:
+        st.caption("还没有报告。" if not q else "找不到相关报告。")
+    current = st.session_state.get("result", {}).get("id")
+    for r in shown[:50]:
+        c1, c2 = st.columns([5, 1])
+        label = f"{r.get('title') or r['vid']}\n\n{(r.get('created') or '')[:16]}"
+        c1.button(label, key=f"open_{r['id']}", use_container_width=True,
+                  type="primary" if r["id"] == current else "secondary",
+                  on_click=open_report, args=(store, r["id"]))
+        with c2.popover("🗑"):
+            st.write("确定删除这份报告？")
+            st.button("删除", key=f"del_{r['id']}", type="primary",
+                      on_click=delete_report, args=(store, r["id"]))
+
+# ----------------------------------------------------------------------------
+# 主页面
+# ----------------------------------------------------------------------------
 st.title("📈 YouTube 金融视频分析器")
-st.caption("贴上金融/市场类 YouTube 链接 → 生成研究报告 + 标的最新行情。仅供研究参考，不构成投资建议。")
 
-url = st.text_input("YouTube 链接", placeholder="https://www.youtube.com/watch?v=...")
-go = st.button("开始分析", type="primary", disabled=not (url and model))
+if "result" not in st.session_state:
+    st.caption("贴上金融/市场类 YouTube 链接 → 生成研究报告 + 标的最新行情。仅供研究参考，不构成投资建议。")
+    url = st.text_input("YouTube 链接", placeholder="https://www.youtube.com/watch?v=...")
+    go = st.button("开始分析", type="primary", disabled=not (url and model))
 
-if go:
-    vid = extract_video_id(url)
-    if not vid:
-        st.error("链接格式不对，请贴完整的 YouTube 链接。")
-        st.stop()
-    clean_url = f"https://www.youtube.com/watch?v={vid}"
-    st.video(clean_url)
-
-    with st.spinner("AI 正在看视频并写报告，长视频可能要 1–3 分钟…"):
-        try:
-            raw = analyze(api_key, model, clean_url, mode, lang, depth)
-        except Exception as e:
-            msg = str(e)
-            if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
-                st.error("免费额度用完或请求太频繁。等一分钟再试，或换一个 Flash 模型 / 改用字幕模式。")
-            elif mode == "字幕模式":
-                st.error(f"抓不到字幕（视频可能没字幕，或 YouTube 拦截了请求）。请改用视频模式。\n\n{msg}")
-            else:
-                st.error(f"分析失败：{msg}\n\n视频要是公开的；超长视频可以改用字幕模式。")
+    if go:
+        vid = extract_video_id(url)
+        if not vid:
+            st.error("链接格式不对，请贴完整的 YouTube 链接。")
             st.stop()
+        clean_url = f"https://www.youtube.com/watch?v={vid}"
 
-    report, tickers = split_report(raw)
-    st.session_state["result"] = {"report": report, "tickers": tickers, "vid": vid}
+        with st.spinner("AI 正在看视频并写报告，长视频可能要 1–3 分钟…"):
+            try:
+                raw = analyze(api_key, model, clean_url, mode, lang, depth)
+            except Exception as e:
+                msg = str(e)
+                if "429" in msg or "RESOURCE_EXHAUSTED" in msg:
+                    st.error("免费额度用完或请求太频繁。等一分钟再试，或换一个 Flash 模型 / 改用字幕模式。")
+                elif mode == "字幕模式":
+                    st.error(f"抓不到字幕（视频可能没字幕，或 YouTube 拦截了请求）。请改用视频模式。\n\n{msg}")
+                else:
+                    st.error(f"分析失败：{msg}\n\n视频要是公开的；超长视频可以改用字幕模式。")
+                st.stop()
+
+        report, tickers = split_report(raw)
+        now = datetime.now()
+        rec = {
+            "id": f"{now.strftime('%Y%m%d-%H%M%S')}-{vid}",
+            "title": report_title(report, vid),
+            "created": now.strftime("%Y-%m-%d %H:%M"),
+            "vid": vid, "url": clean_url, "model": model,
+            "mode": mode, "depth": depth, "lang": lang,
+            "report": report, "tickers": tickers,
+        }
+        st.session_state["result"] = rec
+        try:
+            store.save(rec)
+            st.session_state.setdefault("index", []).insert(0, {k: rec[k] for k in ("id", "title", "created", "vid", "model")})
+            st.toast("✅ 报告已保存")
+        except Exception as e:
+            st.warning(f"报告生成了，但保存失败：{e}")
+        st.rerun()
 
 res = st.session_state.get("result")
 if res:
+    st.subheader(res.get("title", ""))
+    st.caption(f"🕒 {res.get('created', '')}　·　🤖 {res.get('model', '')}　·　"
+               f"[打开 YouTube 视频](https://www.youtube.com/watch?v={res['vid']})")
+    with st.expander("▶️ 观看视频"):
+        st.video(f"https://www.youtube.com/watch?v={res['vid']}")
+
     tab1, tab2 = st.tabs(["📄 研究报告", "💹 标的行情"])
     with tab1:
         st.markdown(res["report"])
-        stamp = datetime.now().strftime("%Y%m%d_%H%M")
+        fname = f"report_{res.get('id', res['vid'])}"
         c1, c2 = st.columns(2)
-        c1.download_button("下载 Markdown", res["report"], f"report_{res['vid']}_{stamp}.md")
+        c1.download_button("下载 Markdown", res["report"], f"{fname}.md")
         c2.download_button(
             "下载 HTML（浏览器打开后可打印成 PDF）",
-            to_html(res["report"], f"视频研究报告 {res['vid']}"),
-            f"report_{res['vid']}_{stamp}.html", mime="text/html",
+            to_html(res["report"], res.get("title", "视频研究报告")),
+            f"{fname}.html", mime="text/html",
         )
     with tab2:
-        if res["tickers"]:
-            st.caption("视频中提到的标的的最新行情，可用来对照主讲人的说法是否过时。代码由 AI 识别，请自行确认。")
+        if res.get("tickers"):
+            st.caption("视频中提到的标的的【最新】行情，可用来对照主讲人的说法是否过时。代码由 AI 识别，请自行确认。")
             names = {t["symbol"]: t.get("name", "") for t in res["tickers"] if t.get("symbol")}
             df = market_snapshot(tuple(names))
             df.insert(1, "名称", df["代码"].map(names))
